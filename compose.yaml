@@ -1,0 +1,41 @@
+# Shiru: `docker compose up -d --build`, then open http://localhost:8080
+# Settings come from .env next to this file (see .env.example); all are optional.
+name: shiru
+
+services:
+  api:
+    build:
+      context: ./shiru_api
+      dockerfile: ../docker/api.Dockerfile
+    image: shiru-api:local
+    environment:
+      REFRESH_MINUTES: ${REFRESH_MINUTES:-15}
+      KEEP_MONTHS: ${KEEP_MONTHS:-6}
+      # Without ARCHIVE_DIR nothing is ever deleted from the database. With it (and a
+      # folder mounted there holding an empty .shiru-archive file), articles older than
+      # KEEP_MONTHS are written to JSON files there, then removed from the database.
+      # ARCHIVE_DIR: /archive
+    volumes:
+      # The feeds: edit, then `docker compose restart api`
+      - ./shiru_api/feeds.toml:/app/feeds.toml:ro
+      # The article database (saved, read, mutes, reader texts)
+      - shiru-data:/data
+      # - ./archive:/archive
+    restart: unless-stopped
+    # No ports: only reachable through the web container
+
+  web:
+    build:
+      context: ./shiru_web_react
+      dockerfile: ../docker/web.Dockerfile
+      additional_contexts:
+        nginx-config: ./docker
+    image: shiru-web:local
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    depends_on:
+      - api
+    restart: unless-stopped
+
+volumes:
+  shiru-data:

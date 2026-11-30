@@ -1,0 +1,23 @@
+[[feeds]]
+name = "VRT NWS"
+url = "https://www.vrt.be/vrtnws/nl.rss.articles.xml"
+
+[[feeds]]
+name = "BBC World"
+url = "https://feeds.bbci.co.uk/news/world/rss.xml"
+
+[[feeds]]
+name = "Ars Technica"
+url = "https://feeds.arstechnica.com/arstechnica/index"
+
+[[feeds]]
+name = "Engadget"
+url = "https://www.engadget.com/rss.xml"
+
+[[feeds]]
+name = "NASA"
+url = "https://www.nasa.gov/feed/"
+
+[[feeds]]
+name = "TechCrunch"
+url = "https://techcrunch.com/feed/"

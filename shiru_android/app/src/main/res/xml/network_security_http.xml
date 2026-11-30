@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- For a server on plain http (a home network): built in only then (build.gradle.kts).
+     Everything else still goes over https where it can. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

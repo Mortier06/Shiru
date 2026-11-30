@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="paper">#EDEFEE</color>
+    <!-- The launcher icon's background stays newsprint in dark mode too, like the web app's -->
+    <color name="icon_paper">#EDEFEE</color>
+</resources>
