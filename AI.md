@@ -47,7 +47,8 @@ docker compose up -d --build      # first build: several minutes (Rust)
   `docker compose restart api`. Names are shown in the app and identify the source
   (renaming a feed starts it as a new source).
 - **Data:** everything (articles, saved, read, mutes, reader texts) is one SQLite file
-  in the `shiru-data` volume. Back up: `docker compose stop api`, copy
+  in the `shiru-data` volume. Beside it, `thumbs/` holds the made thumbnails (about
+  20 KB each, deleted with their article or after 30 days); no need to back that up. Back up: `docker compose stop api`, copy
   `/data/shiru.db` out (e.g. `docker compose cp api:/data/shiru.db .`), start again.
 - **Update after a `git pull`:** `docker compose up -d --build`.
 - **Logs:** `docker compose logs -f api`.
@@ -96,7 +97,7 @@ build stops with a message (on purpose: the address is compiled in).
 
 | | |
 |---|---|
-| `GET /articles` | newest 200 articles, feed statuses, `updated_at`, `next_cursor` |
+| `GET /articles` | newest 200 articles, feed statuses, `updated_at`, `next_cursor`, `mutes`; with an ETag (`304` when unchanged) |
 | `GET /articles/page?cursor=&source=&q=&limit=` | older pages, one source, search |
 | `GET/PUT /articles/saved` | saved list / `{source,id,saved}` |
 | `PUT /articles/seen` | `{source,id,read}` |
@@ -104,7 +105,7 @@ build stops with a message (on purpose: the address is compiled in).
 | `GET/PUT /articles/mutes` | `{words:[], sources:[]}` |
 | `GET /articles/read?source=&id=` | reader view: article + extracted text (cached) |
 | `POST /refresh` | fetch the feeds now (at most every 30 s) |
-| `GET /thumb?url=` | an article's image as a small JPEG (only for stored articles) |
+| `GET /thumb?url=` | an article's image as a small JPEG (only for stored articles), kept on disk |
 | `GET /health` | `{"status":"healthy"}` |
 
 ## Security (keep these properties)
@@ -130,6 +131,11 @@ build stops with a message (on purpose: the address is compiled in).
 - The web app opens from the service worker's cached copy at once (never waiting for
   the network) and fetches the new one alongside: after a deploy, the new version shows
   from the second start.
+- Article cards must not follow React Router's location (`useLocation`, `useNavigate`,
+  `<Link>`): a kept page's `<Routes location>` gives them a new one at every render, and
+  every card would redraw. They use `src/lib/navigation.ts` instead.
+- `/articles` JSON is made once per change (`state.rs`, `Shown::change`): change the
+  snapshot only through `change`, or the app gets the old JSON.
 - `shiru_web_react/public/sw.js` must keep ignoring `/android/`: as a page navigation
   the APK would otherwise be cached as the app's start page.
 - Android: Compose 1.13 needs `compileSdk` 37.1 (`release(37) { minorApiLevel = 1 }`);

@@ -57,6 +57,8 @@ data class Snapshot(
     val articles: List<Article>,
     /** Where older articles continue; null if there are none */
     val nextCursor: String?,
+    /** Null from a server (or a kept answer) from before they came along */
+    val mutes: Mutes? = null,
 )
 
 /** A page of older articles, one source's articles, or search results */
@@ -105,6 +107,7 @@ internal data class ApiSnapshot(
     val feeds: List<ApiFeed> = emptyList(),
     val articles: List<ApiArticle> = emptyList(),
     @SerialName("next_cursor") val nextCursor: String? = null,
+    val mutes: Mutes? = null,
 )
 
 @Serializable

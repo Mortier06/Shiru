@@ -103,6 +103,7 @@ class Api(private val client: OkHttpClient, server: String = BuildConfig.SERVER)
             feeds = data.feeds.map { FeedStatus(it.name, parseTime(it.lastSuccess), it.error, it.articles) },
             articles = data.articles.map { it.clean() },
             nextCursor = data.nextCursor,
+            mutes = data.mutes,
         )
     }
 

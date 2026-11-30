@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   type Article,
   type Snapshot,
   fetchArticles,
   fetchMutes,
   fetchPage,
+  keepUnchanged,
   markAllRead as markAllReadOnServer,
   markRead,
   type Mutes,
@@ -23,7 +24,7 @@ import { NEW_VISIT_AFTER, readLastVisit, saveLastVisit } from './visits'
 const REFETCH_EVERY = 5 * 60 * 1000
 const HOUR = 60 * 60 * 1000
 
-type Data = Omit<Snapshot, 'nextCursor'> & {
+type Data = Omit<Snapshot, 'nextCursor' | 'mutes'> & {
   status: ArticlesState['status']
   error?: string
   loadedAt: number
@@ -44,11 +45,15 @@ const empty: Data = {
 }
 
 /** New articles from the server. Articles that drop off the newest list stay, among
- * the older ones, once those are loaded: no gap between the two. */
+ * the older ones, once those are loaded: no gap between the two. Articles that didn't
+ * change keep their objects, so only changed cards redraw. */
 function withSnapshot(prev: Data, snapshot: Snapshot): Data {
-  const older = prev.older && uniqueArticles(prev.articles, prev.older)
+  const articles = keepUnchanged(prev.articles, snapshot.articles)
+  const older = prev.older && (articles === prev.articles ? prev.older : uniqueArticles(prev.articles, prev.older))
   return {
-    ...snapshot,
+    articles,
+    feeds: snapshot.feeds,
+    updatedAt: snapshot.updatedAt,
     status: 'ready',
     loadedAt: Date.now(),
     older,
@@ -77,22 +82,26 @@ export function useArticleData(): ArticlesState {
   )
   const [read] = useState(() => new FlagStore('read', markRead))
   const [mutes, setMutesHere] = useState<Mutes>(noMutes)
-
-  // The mutes come along with the articles (and again whenever they're fetched again)
-  useEffect(() => {
-    const controller = new AbortController()
-    fetchMutes(controller.signal)
-      .then(setMutesHere)
-      .catch(() => {}) // none, or the last ones: the lists still work
-    return () => controller.abort()
-  }, [attempt])
+  // Bumped at every change made here: an answer asked for before it has older mutes
+  const mutesChanged = useRef(0)
 
   useEffect(() => {
     const controller = new AbortController()
     let retry: ReturnType<typeof setTimeout> | undefined
 
+    const mutesAsked = mutesChanged.current
+    // The mutes come along with the articles. Same as before: the same object, so the
+    // lists filtered with them aren't filtered again.
+    const takeMutes = (next: Mutes) => {
+      if (mutesChanged.current !== mutesAsked) return
+      setMutesHere((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next))
+    }
+
     fetchArticles(controller.signal)
       .then((snapshot) => {
+        if (snapshot.mutes) takeMutes(snapshot.mutes)
+        // An answer kept (offline) from before the server sent them along
+        else fetchMutes(controller.signal).then(takeMutes).catch(() => {})
         // The server answers before its first fetch of the feeds is done; ask again shortly
         if (!snapshot.updatedAt) {
           retry = setTimeout(() => setAttempt((n) => n + 1), 2000)
@@ -171,6 +180,7 @@ export function useArticleData(): ArticlesState {
   }, [refreshing])
 
   const setMutes = useCallback((next: Mutes) => {
+    mutesChanged.current++
     setMutesHere(next)
     saveMutes(next)
       .then(setMutesHere) // cleaned by the server: trimmed, no repeats

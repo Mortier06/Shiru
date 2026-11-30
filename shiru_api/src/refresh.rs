@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -31,12 +30,29 @@ pub fn spawn(state: AppState, settings: Settings) {
         // If a refresh runs long, wait a full interval after it instead of catching up
         ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut last_maintenance_attempt = None;
+        let mut last_thumb_prune: Option<Instant> = None;
         loop {
             ticker.tick().await; // the first tick fires immediately
             refresh(&state, Duration::ZERO).await;
             maintain(&state.db, &settings, &mut last_maintenance_attempt).await;
+            // At the start, then once a day (after the clean-up above deleted articles)
+            if last_thumb_prune.is_none_or(|last| last.elapsed() >= Duration::from_secs(24 * 60 * 60)) {
+                last_thumb_prune = Some(Instant::now());
+                prune_thumbs(&state).await;
+            }
         }
     });
+}
+
+/// Deletes stored thumbnails no article needs any more, and old ones
+async fn prune_thumbs(state: &AppState) {
+    let (db, thumbs) = (state.db.clone(), state.thumbs.clone());
+    let result = tokio::task::spawn_blocking(move || thumbs.prune(&db.images()?, std::time::SystemTime::now())).await;
+    match result {
+        Ok(Ok(deleted)) => tracing::info!(deleted, "thumbnails cleaned up"),
+        Ok(Err(e)) => tracing::warn!("cleaning up thumbnails: {e:#}"),
+        Err(e) => tracing::warn!("cleaning up thumbnails: {e}"),
+    }
 }
 
 /// Fetches every feed and stores what came in, unless the last refresh finished less
@@ -47,9 +63,10 @@ pub async fn reload_articles(state: &AppState) {
     let db = state.db.clone();
     match tokio::task::spawn_blocking(move || db.page(&PageQuery { limit: SHOWN, ..Default::default() })).await {
         Ok(Ok(page)) => {
-            let mut snapshot = state.snapshot.write().await;
-            snapshot.articles = page.articles;
-            snapshot.next_cursor = page.next_cursor;
+            state.snapshot.write().await.change(|s| {
+                s.articles = page.articles;
+                s.next_cursor = page.next_cursor;
+            });
         }
         Ok(Err(e)) => tracing::error!("database: {e:#}"),
         Err(e) => tracing::error!("database: {e}"),
@@ -59,7 +76,7 @@ pub async fn reload_articles(state: &AppState) {
 pub async fn refresh(state: &AppState, min_age: Duration) {
     // Waits for a refresh that is already running, then decides whether it's needed
     let _running = state.refreshing.lock().await;
-    let last = state.snapshot.read().await.updated_at;
+    let last = state.snapshot.read().await.get().updated_at;
     if last.is_some_and(|last| (Utc::now() - last).to_std().is_ok_and(|age| age < min_age)) {
         return;
     }
@@ -88,28 +105,27 @@ pub async fn refresh(state: &AppState, min_age: Duration) {
     .map_err(anyhow::Error::from)
     .and_then(|stored| stored);
 
-    let mut snapshot = state.snapshot.write().await;
-    snapshot.feeds = feed_statuses(&snapshot.feeds, &results, now);
-    snapshot.updated_at = Some(now);
-    match stored {
-        Ok((page, counts)) => {
-            snapshot.articles = page.articles;
-            snapshot.next_cursor = page.next_cursor;
-            for feed in &mut snapshot.feeds {
-                feed.articles = counts.get(&feed.name).copied().unwrap_or(0);
+    let mut shown = state.snapshot.write().await;
+    shown.change(|snapshot| {
+        snapshot.feeds = feed_statuses(&snapshot.feeds, &results, now);
+        snapshot.updated_at = Some(now);
+        match stored {
+            Ok((page, counts)) => {
+                snapshot.articles = page.articles;
+                snapshot.next_cursor = page.next_cursor;
+                for feed in &mut snapshot.feeds {
+                    feed.articles = counts.get(&feed.name).copied().unwrap_or(0);
+                }
             }
+            Err(e) => tracing::error!("database: {e:#} (showing the previous articles)"),
         }
-        Err(e) => tracing::error!("database: {e:#} (showing the previous articles)"),
-    }
+    });
+    let snapshot = shown.get();
 
     let failing: Vec<&FeedStatus> = snapshot.feeds.iter().filter(|f| f.error.is_some()).collect();
     for feed in &failing {
         tracing::warn!("{}: {}", feed.name, feed.error.as_deref().unwrap_or_default());
     }
-
-    // Forget thumbnails of articles no longer shown
-    let images: HashSet<&str> = snapshot.articles.iter().filter_map(|a| a.image.as_deref()).collect();
-    state.thumbs.lock().unwrap().retain(|url, _| images.contains(url.as_str()));
 
     tracing::info!(
         articles = snapshot.articles.len(),

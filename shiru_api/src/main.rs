@@ -5,7 +5,7 @@ use tokio::sync::RwLock;
 use tower_http::cors::CorsLayer;
 
 use crate::db::{Db, PageQuery};
-use crate::state::{AppState, Snapshot};
+use crate::state::{AppState, Shown, Snapshot};
 
 mod config;
 mod db;
@@ -16,6 +16,7 @@ mod reader;
 mod refresh;
 mod routes;
 mod state;
+mod thumb_store;
 mod thumbnails;
 
 #[tokio::main]
@@ -40,13 +41,17 @@ async fn main() -> anyhow::Result<()> {
         feeds: Vec::new(),
         articles: newest.articles,
         next_cursor: newest.next_cursor,
+        mutes: db.get_meta("mutes")?.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default(),
     };
 
     let state = AppState {
-        snapshot: Arc::new(RwLock::new(snapshot)),
+        snapshot: Arc::new(RwLock::new(Shown::new(snapshot))),
         // Only public internet addresses, with limits: see net.rs
         client: net::client()?,
-        thumbs: Default::default(),
+        // Next to the database: /data/thumbs in Docker
+        thumbs: Arc::new(thumb_store::ThumbStore::open(
+            db_path.parent().unwrap_or(std::path::Path::new(".")).join("thumbs"),
+        )?),
         db,
         feeds: Arc::new(feeds),
         refreshing: Default::default(),

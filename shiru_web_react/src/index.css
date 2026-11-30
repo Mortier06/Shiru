@@ -187,6 +187,20 @@
   }
 }
 
+/* A card in a list (ArticleList). content-visibility: auto lets the browser skip laying out
+   and drawing the cards out of sight (hundreds, after "Load more"); contain-intrinsic-size
+   is the guess for one not drawn yet, then the size it last had. That also clips what's
+   drawn outside the row, and the bookmark's and the title link's tap areas reach 8px
+   past the card: the row reaches out as far, its rule (the background line) doesn't. */
+.card-row {
+  margin-inline: -8px;
+  padding-inline: 8px;
+  padding-bottom: 1px; /* the rule's own line, as a border had */
+  background: linear-gradient(var(--rule), var(--rule)) bottom / calc(100% - 16px) 1px no-repeat;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 150px; /* about a card on a phone; then its own height */
+}
+
 /* A page kept for later (Layout) while another is shown. content-visibility: hidden keeps
    its layout, so showing it again costs next to nothing (display: none throws the layout
    away: 200 cards laid out again on every return). Older browsers: display: none. */

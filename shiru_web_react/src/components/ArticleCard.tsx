@@ -1,9 +1,10 @@
 import { Bookmark } from 'lucide-react'
-import { memo, useId, useLayoutEffect, useRef, useState } from 'react'
-import { Link, useLocation } from 'react-router'
+import { memo, useContext, useId, useLayoutEffect, useRef, useState } from 'react'
 import { type Article, readerPath } from '../lib/api'
 import { isNew, useCardInfo } from '../lib/articles'
 import { useFlag } from '../lib/flags'
+import { ListLocationContext, useLinkClick } from '../lib/navigation'
+import { observeSize } from '../lib/observeSize'
 import { loadReadable } from '../lib/readable'
 import { timeAgo } from '../lib/time'
 
@@ -12,12 +13,15 @@ type Props = {
   showSource?: boolean
 }
 
-/** Only redraws when its article, the time or its saved state changes (memo, CardContext, useSaved) */
+/** Only redraws when its article, the time or its saved state changes (memo, CardContext,
+ * useFlag). Nothing here follows the location: see lib/navigation. */
 export default memo(function ArticleCard({ article, showSource = true }: Props) {
   const { loadedAt, newSince, saved: savedStore, read: readStore } = useCardInfo()
   const saved = useFlag(article, savedStore)
   const read = useFlag(article, readStore)
-  const location = useLocation()
+  const listLocation = useContext(ListLocationContext)
+  const href = readerPath(article)
+  const open = useLinkClick(href, () => ({ state: { article, from: listLocation() } }))
 
   return (
     // The title's link covers the whole card (its ::after); the bookmark and the
@@ -65,16 +69,16 @@ export default memo(function ArticleCard({ article, showSource = true }: Props) 
         <h2 className={`mt-0.5 text-base leading-[1.3] font-bold text-pretty ${read ? 'text-ink-2' : ''}`}>
           {/* The article goes along, so the reader shows its title at once, and the list
               it's opened from, which stays in the page underneath (see Layout) */}
-          <Link
-            to={readerPath(article)}
-            state={{ article, from: location }}
+          <a
+            href={href}
+            onClick={open}
             // The server starts fetching the text as soon as a finger (or mouse button)
             // goes down, while the tap is still going on
             onPointerDown={() => loadReadable(article).catch(() => {})}
             className="underline-offset-2 group-hover:underline after:absolute after:-inset-x-2 after:inset-y-0 after:rounded-md after:transition-colors after:duration-150 active:after:bg-ink/[0.05]"
           >
             {article.title}
-          </Link>
+          </a>
         </h2>
         {article.summary && <Summary text={article.summary} />}
       </div>
@@ -103,11 +107,10 @@ function Summary({ text }: { text: string }) {
     const check = () => active && setCut(el.scrollHeight > el.clientHeight + 1)
     check()
     document.fonts.ready.then(check)
-    const observer = new ResizeObserver(check)
-    observer.observe(el)
+    const stop = observeSize(el, check)
     return () => {
       active = false
-      observer.disconnect()
+      stop()
     }
   }, [text, open])
 

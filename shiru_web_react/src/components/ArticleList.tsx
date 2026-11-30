@@ -63,7 +63,7 @@ export default function ArticleList({
     <>
       <ul className="border-t border-rule">
         {articles.slice(0, shown).map((a) => (
-          <li key={articleKey(a)} className="border-b border-rule">
+          <li key={articleKey(a)} className="card-row">
             <ArticleCard article={a} showSource={showSource} />
           </li>
         ))}

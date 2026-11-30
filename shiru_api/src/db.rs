@@ -92,6 +92,12 @@ impl Db {
     fn init(conn: Connection) -> anyhow::Result<Db> {
         conn.execute_batch(
             "PRAGMA journal_mode = WAL;  -- readers and the writer don't block each other
+             -- Safe with WAL: a power cut can lose the last moments, never corrupt. Spares
+             -- a disk sync on every tap (read, save) on the Pi's storage.
+             PRAGMA synchronous = NORMAL;
+             PRAGMA busy_timeout = 5000;
+             PRAGMA temp_store = MEMORY;
+             PRAGMA cache_size = -8000;  -- KiB: the whole database, for a long time
              CREATE TABLE IF NOT EXISTS articles (
                  source     TEXT NOT NULL,
                  id         TEXT NOT NULL,
@@ -104,8 +110,6 @@ impl Db {
                  archived   INTEGER NOT NULL DEFAULT 0,  -- 1 once in the archive
                  PRIMARY KEY (source, id)
              );
-             CREATE INDEX IF NOT EXISTS articles_newest
-                 ON articles (COALESCE(published, first_seen));
              CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);",
         )?;
 
@@ -129,7 +133,16 @@ impl Db {
         }
 
         conn.execute_batch(
-            "-- /thumb asks whether an image belongs to an article
+            "-- Newest first, all sources or one: the lists read these in order, so a page
+             -- reads just its rows (no sorting the whole table). They hold the whole sort
+             -- key, source and id included; with the date alone SQLite doesn't use them.
+             DROP INDEX IF EXISTS articles_newest;
+             CREATE INDEX IF NOT EXISTS articles_order
+                 ON articles (COALESCE(published, first_seen), source, id);
+             CREATE INDEX IF NOT EXISTS articles_by_source
+                 ON articles (source, COALESCE(published, first_seen), id);
+
+             -- /thumb asks whether an image belongs to an article
              CREATE INDEX IF NOT EXISTS articles_image ON articles (image) WHERE image IS NOT NULL;
 
              -- Search: a full-text index of title, summary and source, kept in step with
@@ -229,8 +242,8 @@ impl Db {
         let filter_count = values.len();
         if let Some(cursor) = query.cursor {
             let [time, source, id] = parse_cursor(cursor)?;
-            filters.push(format!("({SORT_KEY}, a.source, a.id) < (?, ?, ?)"));
-            values.extend([time, source, id].map(|v| Value::Text(v.to_string())));
+            filters.push(cursor_filter());
+            values.extend([time, time, source, id].map(|v| Value::Text(v.to_string())));
         }
         let where_clause = if filters.is_empty() {
             String::new()
@@ -240,11 +253,7 @@ impl Db {
 
         let conn = self.conn.lock().unwrap();
         // One more than asked: whether it comes back says if there's a next page
-        let sql = format!(
-            "SELECT {COLUMNS}, {SORT_KEY} FROM articles a {where_clause}
-             ORDER BY {SORT_KEY} DESC, a.source DESC, a.id DESC LIMIT {}",
-            query.limit + 1
-        );
+        let sql = list_sql(&where_clause, query.limit + 1);
         let mut rows: Vec<(Article, String)> = conn
             .prepare_cached(&sql)?
             .query_map(params_from_iter(&values), |row| Ok((article_from_row(row)?, row.get(N_COLUMNS)?)))?
@@ -403,6 +412,14 @@ impl Db {
         Ok(())
     }
 
+    /// Every article's image URL (to know which thumbnails are still needed)
+    pub fn images(&self) -> anyhow::Result<Vec<String>> {
+        let conn = self.conn.lock().unwrap();
+        let mut select = conn.prepare_cached("SELECT DISTINCT image FROM articles WHERE image IS NOT NULL")?;
+        let images = select.query_map([], |row| row.get(0))?.collect::<Result<_, _>>()?;
+        Ok(images)
+    }
+
     /// Whether some article has this image (/thumb only serves those)
     pub fn has_image(&self, url: &str) -> anyhow::Result<bool> {
         let conn = self.conn.lock().unwrap();
@@ -525,6 +542,21 @@ fn article_from_row(row: &Row) -> rusqlite::Result<Article> {
     })
 }
 
+/// A page of articles, newest first
+fn list_sql(where_clause: &str, limit: usize) -> String {
+    format!(
+        "SELECT {COLUMNS}, {SORT_KEY} FROM articles a {where_clause}
+         ORDER BY {SORT_KEY} DESC, a.source DESC, a.id DESC LIMIT {limit}"
+    )
+}
+
+/// Articles after a cursor: values time, time, source, id. The first part is implied by
+/// the second, but lets SQLite start reading the index right at the cursor instead of
+/// skipping every newer article.
+fn cursor_filter() -> String {
+    format!("{SORT_KEY} <= ? AND ({SORT_KEY}, a.source, a.id) < (?, ?, ?)")
+}
+
 fn parse_cursor(cursor: &str) -> anyhow::Result<[&str; 3]> {
     let parts: Vec<&str> = cursor.split(CURSOR_SEPARATOR).collect();
     match parts[..] {
@@ -584,6 +616,33 @@ mod tests {
     fn search(db: &Db, text: &str) -> Vec<String> {
         let page = db.page(&PageQuery { search: Some(text), limit: 50, ..Default::default() }).unwrap();
         page.articles.into_iter().map(|a| a.id).collect()
+    }
+
+    /// Pages are read from an index in order: never by sorting all articles
+    #[test]
+    fn pages_read_an_index_in_order() {
+        let db = Db::in_memory();
+        let conn = db.conn.lock().unwrap();
+        let cursor = cursor_filter();
+        for (filter, index) in [
+            ("".to_string(), "USING INDEX articles_order"),
+            (format!("WHERE {cursor}"), "USING INDEX articles_order (<expr><?)"),
+            ("WHERE a.source = ?".to_string(), "USING INDEX articles_by_source (source=?)"),
+            (format!("WHERE a.source = ? AND {cursor}"), "USING INDEX articles_by_source (source=? AND <expr><?)"),
+        ] {
+            let sql = list_sql(&filter, 51);
+            let params = sql.matches('?').count();
+            let plan: Vec<String> = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+                .unwrap()
+                .query_map(params_from_iter(std::iter::repeat_n("x", params)), |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let plan = plan.join(" | ");
+            assert!(plan.contains(index), "{filter}: {plan}");
+            assert!(!plan.contains("TEMP B-TREE"), "{filter}: {plan}");
+        }
     }
 
     fn archive_dir() -> tempfile::TempDir {

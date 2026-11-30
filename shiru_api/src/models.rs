@@ -130,6 +130,18 @@ fn strip_tags(html: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Words and sources hidden from the lists, the same on every device
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+pub struct Mutes {
+    /// Titles with one of these (a word, or several in a row) are hidden from Latest and
+    /// from the source pages
+    #[serde(default)]
+    pub words: Vec<String>,
+    /// These sources are hidden from Latest (their own page still shows them)
+    #[serde(default)]
+    pub sources: Vec<String>,
+}
+
 /// Only http(s) addresses are used as images, never `javascript:`, `data:` or a file path.
 pub fn is_web_url(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")

@@ -30,7 +30,7 @@ struct Params {
 }
 
 /// GET /thumb?url=…: an article's image shrunk to a small JPEG (feeds link originals of
-/// up to 300 KB), made once and then kept in memory until the article leaves the feeds.
+/// up to 300 KB), made once and then kept on disk (thumb_store.rs).
 /// Only images of stored articles are served, so this can't fetch anything else.
 async fn thumb(
     State(state): State<AppState>,
@@ -49,18 +49,14 @@ async fn thumb(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let cached = state.thumbs.lock().unwrap().get(&url).cloned();
-    let jpeg = match cached {
-        Some(jpeg) => jpeg,
-        None => {
-            let jpeg = make_thumbnail(&state.client, &url).await.map_err(|e| {
-                tracing::warn!("thumbnail for {url}: {e:#}");
-                StatusCode::BAD_GATEWAY
-            })?;
-            state.thumbs.lock().unwrap().insert(url, jpeg.clone());
-            jpeg
-        }
-    };
+    let jpeg = state
+        .thumbs
+        .get_or_make(&url, make_thumbnail(&state.client, &url))
+        .await
+        .map_err(|e| {
+            tracing::warn!("thumbnail for {url}: {e:#}");
+            StatusCode::BAD_GATEWAY
+        })?;
 
     Ok((
         [

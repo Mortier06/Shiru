@@ -40,6 +40,8 @@ export type Snapshot = {
   articles: Article[]
   /** Where older articles continue (fetchPage); null if there are none */
   nextCursor: string | null
+  /** Null in an answer kept (offline) from before the API sent them along */
+  mutes: Mutes | null
 }
 
 /** A page of older articles, one source's articles, or search results */
@@ -57,17 +59,34 @@ type ApiSnapshot = {
   feeds?: { name: string; last_success: string | null; error: string | null; articles?: number }[]
   next_cursor?: string | null
   articles: ApiArticle[]
+  mutes?: Partial<Mutes>
 }
 type ApiPage = { articles: ApiArticle[]; next_cursor: string | null; total: number }
 
-/** GET /articles */
+/** The last /articles answer and its version (ETag) */
+let lastSnapshot: { etag: string; snapshot: Snapshot } | null = null
+
+/** GET /articles. When the server's answer is the version already here (the same ETag;
+ * the browser then got a 304 and gives back its stored copy), that same Snapshot comes
+ * back without reading it again: nothing changes, so nothing redraws. */
 export async function fetchArticles(signal?: AbortSignal): Promise<Snapshot> {
-  return toSnapshot(await request('/articles', { signal }))
+  return snapshotFrom(await send('/articles', { signal }))
 }
 
 /** POST /refresh: the server fetches the feeds now (at most every 30 s) */
 export async function refreshNow(): Promise<Snapshot> {
-  return toSnapshot(await request('/refresh', { method: 'POST' }))
+  return snapshotFrom(await send('/refresh', { method: 'POST' }))
+}
+
+async function snapshotFrom(res: Response): Promise<Snapshot> {
+  const etag = res.headers.get('ETag')
+  if (etag && lastSnapshot?.etag === etag) {
+    res.body?.cancel().catch(() => {})
+    return lastSnapshot.snapshot
+  }
+  const snapshot = toSnapshot(await res.json())
+  lastSnapshot = etag ? { etag, snapshot } : null
+  return snapshot
 }
 
 /** GET /articles/page: older articles, one source's, or search results (all newest first) */
@@ -190,6 +209,35 @@ export function uniqueArticles(...lists: Article[][]): Article[] {
   })
 }
 
+/**
+ * `next`, with each article that is the same as in `prev` replaced by `prev`'s object,
+ * and `prev` itself when nothing changed. Cards (memo) and the lists computed from the
+ * articles then only redo what really changed when the server answers again.
+ */
+export function keepUnchanged(prev: Article[], next: Article[]): Article[] {
+  const before = new Map(prev.map((a) => [articleKey(a), a]))
+  let same = prev.length === next.length
+  const result = next.map((article, i) => {
+    const old = before.get(articleKey(article))
+    const kept = old && sameArticle(old, article) ? old : article
+    if (kept !== prev[i]) same = false
+    return kept
+  })
+  return same ? prev : result
+}
+
+function sameArticle(a: Article, b: Article): boolean {
+  return (
+    a.title === b.title &&
+    a.link === b.link &&
+    a.published === b.published &&
+    a.summary === b.summary &&
+    a.image === b.image &&
+    a.saved === b.saved &&
+    a.read === b.read
+  )
+}
+
 /** An error answer from the server; `status` tells e.g. 404 (no such article) apart */
 export class HttpError extends Error {
   status: number
@@ -205,6 +253,12 @@ export class HttpError extends Error {
 const TIMEOUT = 20_000
 
 async function request<T>(path: string, init: RequestInit): Promise<T> {
+  const res = await send(path, init)
+  return res.status === 204 ? (undefined as T) : res.json()
+}
+
+/** The server's answer, when it's a success */
+async function send(path: string, init: RequestInit): Promise<Response> {
   const timeout = AbortSignal.timeout(TIMEOUT)
   // AbortSignal.any: iOS 17.4 and later; before that, only the caller's signal
   const signal =
@@ -217,7 +271,7 @@ async function request<T>(path: string, init: RequestInit): Promise<T> {
     throw e
   }
   if (!res.ok) throw new HttpError(res.status)
-  return res.status === 204 ? (undefined as T) : res.json()
+  return res
 }
 
 function toSnapshot(data: ApiSnapshot): Snapshot {
@@ -231,6 +285,7 @@ function toSnapshot(data: ApiSnapshot): Snapshot {
     })),
     articles: data.articles.map(clean),
     nextCursor: data.next_cursor ?? null,
+    mutes: data.mutes ? { words: data.mutes.words ?? [], sources: data.mutes.sources ?? [] } : null,
   }
 }
 
@@ -250,6 +305,9 @@ export function clean(article: ApiArticle): Article {
 const parser = new DOMParser()
 
 // Parsing with DOMParser never runs scripts, so this is safe for untrusted feed text.
+// Most titles and summaries have no tag or entity at all: those skip the parser, which
+// is the slow part of reading 200 articles on a phone.
 export function plainText(html: string): string {
+  if (!html.includes('&') && !html.includes('<')) return html.trim()
   return parser.parseFromString(html, 'text/html').body.textContent?.trim() ?? ''
 }

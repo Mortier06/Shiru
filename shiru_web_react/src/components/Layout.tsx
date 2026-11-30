@@ -1,6 +1,7 @@
 import { type Location, Link, Navigate, Route, Routes, useLocation } from 'react-router'
 import { useState } from 'react'
 import { ArticlesContext, type ArticlesState, CardContext } from '../lib/articles'
+import { GoContext, ListLocationContext, useLatest, useStableNavigate } from '../lib/navigation'
 import { PageActiveContext } from '../lib/pageActive'
 import LatestPage from '../pages/LatestPage'
 import ReaderPage from '../pages/ReaderPage'
@@ -15,6 +16,7 @@ import TabBar from './TabBar'
 export default function Layout() {
   const context = useArticleData()
   useScrollPerPage()
+  const go = useStableNavigate()
   const location = useLocation()
   const reading = location.pathname === '/read'
   // The list an article was opened from stays in the page, hidden, while you read it.
@@ -44,6 +46,7 @@ export default function Layout() {
   return (
     <ArticlesContext value={context}>
       <CardContext value={context.card}>
+      <GoContext value={go}>
       {/* The installed iPhone app draws under a see-through status bar (black-translucent),
           so articles scrolling up would run behind the clock. This strip, as tall as the
           status bar (0 everywhere else), keeps the paper behind it. */}
@@ -75,12 +78,7 @@ export default function Layout() {
             // kept-hidden (index.css): out of sight and out of reach, but its layout kept
             <div key={page.pathname} className={shown ? undefined : 'kept-hidden'} inert={!shown}>
               <PageActiveContext value={shown}>
-                <Routes location={page}>
-                  <Route index element={<LatestPage />} />
-                  <Route path="sources" element={<SourcesPage />} />
-                  <Route path="sources/:name" element={<SourcePage />} />
-                  <Route path="saved" element={<SavedPage />} />
-                </Routes>
+                <KeptPage page={page} />
               </PageActiveContext>
             </div>
           )
@@ -88,8 +86,24 @@ export default function Layout() {
         {reading && <ReaderPage />}
         {!reading && !active && <Navigate to="/" replace />}
       </main>
+      </GoContext>
       </CardContext>
     </ArticlesContext>
+  )
+}
+
+/** One list page, at its location (which may not be the address bar's: see above) */
+function KeptPage({ page }: { page: Location }) {
+  const location = useLatest(page)
+  return (
+    <ListLocationContext value={location}>
+      <Routes location={page}>
+        <Route index element={<LatestPage />} />
+        <Route path="sources" element={<SourcesPage />} />
+        <Route path="sources/:name" element={<SourcePage />} />
+        <Route path="saved" element={<SavedPage />} />
+      </Routes>
+    </ListLocationContext>
   )
 }
 

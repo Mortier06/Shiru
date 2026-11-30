@@ -48,6 +48,8 @@ class Store(private val context: Context, private val api: Api, private val scop
     var refreshing by mutableStateOf(false); private set
     var loadingOlder by mutableStateOf(false); private set
     var mutes by mutableStateOf(Mutes()); private set
+    /** Bumped at every change made here: an answer asked for before it has older mutes */
+    private var mutesChanged = 0
     /** When you last looked (before this visit); null on a first visit */
     private var lastVisit by mutableStateOf(prefs.getLong(LAST_VISIT, 0L).takeIf { it > 0 })
     /** A newer version of the app is on the server */
@@ -112,17 +114,17 @@ class Store(private val context: Context, private val api: Api, private val scop
     fun load() {
         loadJob?.cancel()
         loadJob = scope.launch {
-            launch {
-                try {
-                    val fresh = api.mutes()
-                    mutes = fresh
-                    keep(mutesFile, Api.json.encodeToString(Mutes.serializer(), fresh))
-                } catch (e: Exception) {
-                    if (e is CancellationException) throw e // none, or the last ones: the lists still work
-                }
-            }
+            val mutesAsked = mutesChanged
             try {
                 var (snapshot, raw) = api.articles()
+                // The mutes come along (from an older server: asked for separately)
+                launch {
+                    try {
+                        takeMutes(snapshot.mutes ?: api.mutes(), mutesAsked)
+                    } catch (e: Exception) {
+                        if (e is CancellationException) throw e // none, or the last ones: the lists still work
+                    }
+                }
                 // The server answers before its first fetch of the feeds is done; ask again shortly
                 while (snapshot.updatedAt == null) {
                     delay(2000)
@@ -187,7 +189,15 @@ class Store(private val context: Context, private val api: Api, private val scop
         }
     }
 
+    /** Mutes from the server, unless they were changed here since they were asked for */
+    private suspend fun takeMutes(fresh: Mutes, asked: Int) {
+        if (mutesChanged != asked || fresh == mutes) return
+        mutes = fresh
+        keep(mutesFile, Api.json.encodeToString(Mutes.serializer(), fresh))
+    }
+
     fun changeMutes(next: Mutes) {
+        mutesChanged++
         mutes = next
         scope.launch {
             try {

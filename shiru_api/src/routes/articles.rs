@@ -1,17 +1,18 @@
 use std::time::Duration;
 
 use axum::extract::{Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::db::{Page, PageQuery, StoredReadable};
-use crate::models::{Article, is_web_url};
+use crate::models::{Article, Mutes, is_web_url};
 use crate::reader::{self, Readable};
 use crate::refresh;
-use crate::state::{AppState, Snapshot};
+use crate::state::{AppState, Encoded};
 
 pub fn router() -> Router<AppState> {
     Router::new()
@@ -28,9 +29,45 @@ pub fn router() -> Router<AppState> {
         .route("/refresh", post(refresh_now))
 }
 
-/// GET /articles: the newest articles, how each feed did, and the cursor for older ones
-async fn articles(State(state): State<AppState>) -> Json<Snapshot> {
-    Json(state.snapshot.read().await.clone())
+/// GET /articles: the newest articles, how each feed did, the cursor for older ones and
+/// the mutes. Made into JSON once per change; when the app already has this version
+/// (If-None-Match), only "304 Not Modified" goes back.
+async fn articles(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let json = state.snapshot.read().await.json().clone();
+    let known = headers
+        .get(header::IF_NONE_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|tags| json.matches(tags));
+    if known {
+        return (StatusCode::NOT_MODIFIED, [(header::ETAG, json.etag)]).into_response();
+    }
+    snapshot_response(json)
+}
+
+/// The snapshot's JSON with its ETag. no-cache: the browser may keep it, but asks every
+/// time whether it's still the newest (and gets a 304 when it is).
+fn snapshot_response(json: Encoded) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "application/json".to_string()),
+            (header::ETAG, json.etag),
+            (header::CACHE_CONTROL, "no-cache".to_string()),
+        ],
+        json.body,
+    )
+        .into_response()
+}
+
+/// Changes one article in the snapshot, if it's among the newest, so /articles agrees at once
+async fn change_shown(state: &AppState, source: &str, id: &str, change: impl FnOnce(&mut Article)) {
+    let mut shown = state.snapshot.write().await;
+    if shown.get().articles.iter().any(|a| a.source == source && a.id == id) {
+        shown.change(|s| {
+            if let Some(article) = s.articles.iter_mut().find(|a| a.source == source && a.id == id) {
+                change(article);
+            }
+        });
+    }
 }
 
 #[derive(Deserialize)]
@@ -91,15 +128,7 @@ async fn set_saved(State(state): State<AppState>, Json(request): Json<SaveReques
 
     match result {
         Ok(Ok(true)) => {
-            // Keep the cached newest articles in step, so /articles agrees at once
-            let mut snapshot = state.snapshot.write().await;
-            if let Some(article) = snapshot
-                .articles
-                .iter_mut()
-                .find(|a| a.source == request.source && a.id == request.id)
-            {
-                article.saved = request.saved;
-            }
+            change_shown(&state, &request.source, &request.id, |a| a.saved = request.saved).await;
             StatusCode::NO_CONTENT
         }
         Ok(Ok(false)) => StatusCode::NOT_FOUND,
@@ -228,13 +257,7 @@ async fn set_seen(State(state): State<AppState>, Json(request): Json<SeenRequest
     let (source, id, read) = (request.source.clone(), request.id.clone(), request.read);
     match tokio::task::spawn_blocking(move || db.set_read(&source, &id, read, Utc::now())).await {
         Ok(Ok(true)) => {
-            // Keep the cached newest articles in step, so /articles agrees at once
-            let mut snapshot = state.snapshot.write().await;
-            if let Some(article) =
-                snapshot.articles.iter_mut().find(|a| a.source == request.source && a.id == request.id)
-            {
-                article.read = request.read;
-            }
+            change_shown(&state, &request.source, &request.id, |a| a.read = request.read).await;
             StatusCode::NO_CONTENT
         }
         Ok(Ok(false)) => StatusCode::NOT_FOUND,
@@ -288,18 +311,6 @@ async fn undo_seen(State(state): State<AppState>, Json(request): Json<UndoReques
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Words and sources hidden from the lists, the same on every device
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
-pub struct Mutes {
-    /// Titles with one of these (a word, or several in a row) are hidden from Latest and
-    /// from the source pages
-    #[serde(default)]
-    pub words: Vec<String>,
-    /// These sources are hidden from Latest (their own page still shows them)
-    #[serde(default)]
-    pub sources: Vec<String>,
-}
-
 impl Mutes {
     /// Trimmed, without empties or repeats (ignoring case), and within limits
     fn cleaned(self) -> Result<Mutes, StatusCode> {
@@ -324,11 +335,9 @@ impl Mutes {
     }
 }
 
-/// GET /articles/mutes
-async fn mutes(State(state): State<AppState>) -> Result<Json<Mutes>, StatusCode> {
-    let db = state.db.clone();
-    let stored = blocking(move || db.get_meta("mutes")).await?;
-    Ok(Json(stored.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()))
+/// GET /articles/mutes (also part of /articles; the Android app's older versions ask here)
+async fn mutes(State(state): State<AppState>) -> Json<Mutes> {
+    Json(state.snapshot.read().await.get().mutes.clone())
 }
 
 /// PUT /articles/mutes {"words": [...], "sources": [...]}: replaces them
@@ -336,6 +345,8 @@ async fn set_mutes(State(state): State<AppState>, Json(request): Json<Mutes>) ->
     let mutes = request.cleaned()?;
     let (db, json) = (state.db.clone(), serde_json::to_string(&mutes).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?);
     blocking(move || db.set_meta("mutes", &json)).await?;
+    let shown = mutes.clone();
+    state.snapshot.write().await.change(|s| s.mutes = shown);
     Ok(Json(mutes))
 }
 
@@ -352,9 +363,9 @@ async fn blocking<T: Send + 'static>(work: impl FnOnce() -> anyhow::Result<T> + 
 
 /// POST /refresh: fetches the feeds now (unless that happened in the last 30 s), then
 /// answers like /articles
-async fn refresh_now(State(state): State<AppState>) -> Json<Snapshot> {
+async fn refresh_now(State(state): State<AppState>) -> Response {
     refresh::refresh(&state, Duration::from_secs(30)).await;
-    Json(state.snapshot.read().await.clone())
+    snapshot_response(state.snapshot.read().await.json().clone())
 }
 
 #[cfg(test)]
