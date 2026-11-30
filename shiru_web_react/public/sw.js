@@ -42,9 +42,12 @@ self.addEventListener('fetch', (event) => {
   if (url.pathname.startsWith('/android/')) return
 
   if (request.mode === 'navigate') {
-    // Every page (/, /saved, /sources/BBC%20World, ...) is the same index.html.
-    // Checked first, so opening a page never gets an API answer instead.
-    event.respondWith(networkFirst(event, SHELL, '/'))
+    // Every page (/, /saved, /sources/BBC%20World, ...) is the same index.html. Checked
+    // first, so opening a page never gets an API answer instead. From the cache at once:
+    // opening the app must never wait for the network (a phone waking up can take
+    // seconds to reconnect its VPN, and iOS shows a black screen until the page draws).
+    // A fresh copy is fetched alongside, so a new version shows from the next start.
+    event.respondWith(cacheThenUpdate(event, SHELL, '/'))
   } else if (['/articles', '/articles/saved', '/articles/mutes'].includes(url.pathname)) {
     // The last answer is kept, so the newest articles and Saved open offline too
     event.respondWith(networkFirst(event, DATA))
@@ -84,6 +87,19 @@ async function networkFirst(event, cacheName, cacheKey = event.request) {
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// The cached copy straight away (or the server's, when nothing is cached yet); the
+// server's answer replaces the cached copy for next time
+async function cacheThenUpdate(event, cacheName, cacheKey) {
+  const cache = await caches.open(cacheName)
+  const network = fetch(event.request).then((response) => {
+    if (response.ok) event.waitUntil(cache.put(cacheKey, response.clone()))
+    return response
+  })
+  // Kept alive until it's done, also after the cached copy was answered
+  event.waitUntil(network.catch(() => {}))
+  return (await cache.match(cacheKey)) ?? network
+}
 
 async function cacheFirst(request, cacheName) {
   const cache = await caches.open(cacheName)

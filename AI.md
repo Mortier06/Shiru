@@ -127,8 +127,9 @@ build stops with a message (on purpose: the address is compiled in).
   add `--network host` to `docker build` (deploy.sh does).
 - The reader view asks sites for Dutch/Belgian pages first (`Accept-Language` in
   `shiru_api/src/reader.rs`); change it for another language.
-- The web app is served with `Cache-Control: no-cache` and a service worker; after a
-  deploy, phones get the new version on the next open (or after closing the app).
+- The web app opens from the service worker's cached copy at once (never waiting for
+  the network) and fetches the new one alongside: after a deploy, the new version shows
+  from the second start.
 - `shiru_web_react/public/sw.js` must keep ignoring `/android/`: as a page navigation
   the APK would otherwise be cached as the app's start page.
 - Android: Compose 1.13 needs `compileSdk` 37.1 (`release(37) { minorApiLevel = 1 }`);

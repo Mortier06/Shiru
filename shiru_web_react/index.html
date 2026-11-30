@@ -15,10 +15,24 @@
     <link rel="icon" type="image/png" sizes="64x64" href="/icon.png" />
     <!-- iOS needs a PNG for the home screen icon; it ignores SVG here -->
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <!-- What the installed iPhone app shows while it starts (instead of a black screen):
+         the newspaper on paper. iOS only uses an image made for its exact screen; these
+         are for 402 × 874 pt at 3x (iPhone 17, 17 Pro, 16 Pro). iOS reads them when the
+         app is added to the home screen. -->
+    <link rel="apple-touch-startup-image" media="screen and (device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: light)" href="/splash/iphone-402x874-portrait-light.png" />
+    <link rel="apple-touch-startup-image" media="screen and (device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: portrait) and (prefers-color-scheme: dark)" href="/splash/iphone-402x874-portrait-dark.png" />
+    <link rel="apple-touch-startup-image" media="screen and (device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape) and (prefers-color-scheme: light)" href="/splash/iphone-402x874-landscape-light.png" />
+    <link rel="apple-touch-startup-image" media="screen and (device-width: 402px) and (device-height: 874px) and (-webkit-device-pixel-ratio: 3) and (orientation: landscape) and (prefers-color-scheme: dark)" href="/splash/iphone-402x874-landscape-dark.png" />
     <!-- The articles are asked for straight away, alongside the app's code instead of after it -->
     <link rel="preload" href="/articles" as="fetch" crossorigin="anonymous" />
     <link rel="preload" href="/fonts/quattro-regular.woff2" as="font" type="font/woff2" crossorigin />
     <link rel="preload" href="/fonts/quattro-bold.woff2" as="font" type="font/woff2" crossorigin />
+    <!-- Paper (black in dark mode) from the very first frame: the stylesheet that sets it
+         is a separate file, and until it's there the page would be white -->
+    <style>
+      html { background: #edefee; }
+      @media (prefers-color-scheme: dark) { html { background: #000; } }
+    </style>
     <title>Shiru</title>
   </head>
   <body class="bg-paper font-sans text-[15px] leading-normal text-ink tabular-nums">
